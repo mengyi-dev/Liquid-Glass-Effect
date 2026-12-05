@@ -2,210 +2,325 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Liquid Glass Effect - Real Optical Refraction &amp; Reflection</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>OPTIX — Real-Time Optical Refraction Studio &amp; Code Generator</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="style.css">
 </head>
-<body>
-    <!-- Inline SVG Optical Refraction Filter (Convex Bevel Lens Displacement + Chromatic Specular) -->
-    <svg class="svg-filters" aria-hidden="true" width="340" height="215" viewBox="0 0 340 215">
-        <defs>
-            <filter id="liquid-glass-refraction" x="0%" y="0%" width="100%" height="100%" color-interpolation-filters="sRGB">
-                <feImage
-                    id="refractionMapImage"
-                    x="0"
-                    y="0"
-                    width="340"
-                    height="215"
-                    preserveAspectRatio="none"
-                    result="lensMap"
-                />
-                <feDisplacementMap
-                    id="refractionDisplacement"
-                    in="SourceGraphic"
-                    in2="lensMap"
-                    scale="32"
-                    xChannelSelector="R"
-                    yChannelSelector="G"
-                    result="refracted"
-                />
-                <feGaussianBlur
-                    id="refractionBlur"
-                    in="refracted"
-                    stdDeviation="3"
-                    result="frosted"
-                />
-                <feColorMatrix
-                    in="frosted"
-                    type="saturate"
-                    values="1.55"
-                />
-            </filter>
-        </defs>
-    </svg>
+<body class="relative antialiased">
 
-    <div class="app-container">
-        <!-- Header -->
-        <header class="header">
-            <div class="header-content">
-                <div class="header-top-row">
-                    <div class="header-badge">Optical Glassmorphism Lab</div>
-                    <button type="button" class="theme-toggle btn btn--outline btn--sm" id="themeToggle" aria-label="Toggle color theme">
-                        <span class="theme-icon">🌙</span>
-                        <span class="theme-text">Dark Mode</span>
+    <canvas id="glCanvas" aria-label="Real-time WebGL optical refraction canvas"></canvas>
+
+    <!-- TOP BAR: Brand + Scene Switcher + Copy Code CTA -->
+    <header class="fixed top-4 left-4 right-4 sm:top-5 sm:left-6 sm:right-6 flex flex-wrap items-center justify-between gap-3 pointer-events-none z-20">
+        <!-- Brand & Live IOR Telemetry -->
+        <div class="pointer-events-auto glass-panel rounded-2xl px-4 py-2.5 flex items-center gap-3 text-white">
+            <div class="w-8 h-8 rounded-xl bg-gradient-to-tr from-cyan-400 via-blue-500 to-fuchsia-500 flex items-center justify-center shadow-inner">
+                <span class="font-bold text-xs tracking-tighter text-white">n₁</span>
+            </div>
+            <div>
+                <div class="flex items-center gap-2">
+                    <span class="font-bold text-xs sm:text-sm tracking-tight">OPTIX STUDIO</span>
+                    <span class="px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/40 font-mono-code text-[10px] text-cyan-300">SNELL GLSL</span>
+                </div>
+                <div class="font-mono-code text-[10px] text-zinc-400">
+                    <span id="telemetryReadout">IOR 1.52 (Crown Glass) · RGB Split 0.45</span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Center Scene Switcher -->
+        <div class="pointer-events-auto glass-panel rounded-2xl p-1.5 flex items-center gap-1 text-white" role="group" aria-label="Background scene selector">
+            <button type="button" data-scene="editorial" aria-pressed="true" class="scene-btn active px-3 py-1.5 rounded-xl text-xs font-semibold bg-white text-zinc-950 transition-all">
+                Editorial
+            </button>
+            <button type="button" data-scene="chromatic" aria-pressed="false" class="scene-btn px-3 py-1.5 rounded-xl text-xs font-semibold text-zinc-300 hover:text-white transition-all">
+                Chromatic Grid
+            </button>
+            <button type="button" data-scene="calibration" aria-pressed="false" class="scene-btn px-3 py-1.5 rounded-xl text-xs font-semibold text-zinc-300 hover:text-white transition-all">
+                Test Chart
+            </button>
+        </div>
+
+        <!-- Right Copy Snippet Button -->
+        <div class="pointer-events-auto flex items-center gap-2">
+            <button type="button" id="openSnippetBtn" class="glass-panel hover:bg-zinc-800/90 text-white px-4 py-2.5 rounded-2xl text-xs font-semibold flex items-center gap-2 border border-cyan-400/40 transition-all shadow-lg">
+                <svg class="w-4 h-4 text-cyan-300" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/>
+                </svg>
+                <span>Copy Code Snippet</span>
+            </button>
+        </div>
+    </header>
+
+    <!-- BOTTOM DOCK: Lens Shapes + Real-Time Optical Sliders -->
+    <footer class="fixed bottom-4 left-4 right-4 sm:bottom-6 sm:left-1/2 sm:-translate-x-1/2 sm:w-full sm:max-w-3xl z-20 pointer-events-none">
+        <div class="pointer-events-auto glass-panel rounded-3xl p-4 sm:p-5 text-white">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-white/10">
+                <!-- Lens Geometry Selector -->
+                <div class="flex items-center gap-1.5 flex-wrap" role="group" aria-label="Lens geometry selector">
+                    <span class="font-mono-code text-[10px] uppercase tracking-wider text-zinc-400 mr-1">Lens:</span>
+                    <button type="button" data-lens="0" aria-pressed="true" class="lens-btn active px-3 py-1.5 rounded-xl text-xs font-semibold bg-cyan-500 text-zinc-950 transition-all">
+                        Spherical Orb
+                    </button>
+                    <button type="button" data-lens="1" aria-pressed="false" class="lens-btn px-3 py-1.5 rounded-xl text-xs font-semibold bg-white/10 text-zinc-300 hover:bg-white/20 transition-all">
+                        Liquid Ripple
+                    </button>
+                    <button type="button" data-lens="2" aria-pressed="false" class="lens-btn px-3 py-1.5 rounded-xl text-xs font-semibold bg-white/10 text-zinc-300 hover:bg-white/20 transition-all">
+                        Crystal Prism
+                    </button>
+                    <button type="button" data-lens="3" aria-pressed="false" class="lens-btn px-3 py-1.5 rounded-xl text-xs font-semibold bg-white/10 text-zinc-300 hover:bg-white/20 transition-all">
+                        Cylinder Bar
                     </button>
                 </div>
-                <h1 class="header-title">Liquid Glass Effect</h1>
-                <p class="header-subtitle">Real convex-bevel optical refraction, Fresnel rim lighting &amp; live specular reflection</p>
-            </div>
-        </header>
 
-        <!-- Main Content -->
-        <main class="main-content">
-            <!-- Glass Interactive Stage -->
-            <div class="glass-container" id="glassStage">
-                <!-- High-contrast optical scene behind the glass so refraction & caustics pop -->
-                <div class="stage-backdrop" aria-hidden="true">
-                    <div class="stage-grid"></div>
-                    <div class="stage-orb stage-orb--one"></div>
-                    <div class="stage-orb stage-orb--two"></div>
-                    <div class="stage-orb stage-orb--three"></div>
-                    <div class="stage-typography">
-                        <span class="stage-kicker">OPTICAL REFRACTION · IOR 1.52</span>
-                        <span class="stage-display">CRYSTAL</span>
-                    </div>
-                    <div class="stage-cards">
-                        <div class="stage-chip stage-chip--blue">
-                            <span class="chip-dot"></span>
-                            <span>Fresnel Rim</span>
-                        </div>
-                        <div class="stage-chip stage-chip--pink">
-                            <span class="chip-dot"></span>
-                            <span>Specular Glint</span>
-                        </div>
-                        <div class="stage-chip stage-chip--gold">
-                            <span class="chip-dot"></span>
-                            <span>Edge Caustics</span>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Real Optical Liquid Glass Surface -->
-                <div class="glass-element" id="glassElement" tabindex="0" aria-label="Draggable Liquid Glass Lens">
-                    <div class="glass-refraction-layer" aria-hidden="true"></div>
-                    <div class="glass-bevel-rim" aria-hidden="true"></div>
-                    <div class="glass-inner-ring" aria-hidden="true"></div>
-                    <div class="glass-specular" aria-hidden="true"></div>
-                    <div class="glass-reflection-band" aria-hidden="true"></div>
-                    <div class="glass-distortion" aria-hidden="true"></div>
-                    <div class="glass-caustic-bottom" aria-hidden="true"></div>
-                    <div class="glass-content">
-                        <div class="glass-pill-tag">LIQUID GLASS</div>
-                        <div class="glass-subtext">Drag to refract · Move to reflect</div>
-                    </div>
+                <!-- Material Presets -->
+                <div class="flex items-center gap-1.5" role="group" aria-label="Optical material presets">
+                    <button type="button" data-preset="water" class="preset-btn px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/15 font-mono-code text-[10px] text-zinc-300 transition-colors">Water 1.33</button>
+                    <button type="button" data-preset="glass" class="preset-btn px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/15 font-mono-code text-[10px] text-zinc-300 transition-colors">Glass 1.52</button>
+                    <button type="button" data-preset="diamond" class="preset-btn px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/15 font-mono-code text-[10px] text-zinc-300 transition-colors">Diamond 2.42</button>
                 </div>
             </div>
 
-            <!-- Control Panel -->
-            <div class="control-panel card">
-                <div class="card__body">
-                    <h3 class="control-title">Optical Controls</h3>
-
-                    <!-- Presets -->
-                    <div class="preset-section">
-                        <label class="form-label">Presets</label>
-                        <div class="preset-buttons">
-                            <button type="button" class="btn btn--secondary btn--sm preset-btn active" data-preset="iOS 26" aria-pressed="true">iOS 26</button>
-                            <button type="button" class="btn btn--secondary btn--sm preset-btn" data-preset="Clean" aria-pressed="false">Clean</button>
-                            <button type="button" class="btn btn--secondary btn--sm preset-btn" data-preset="Intense" aria-pressed="false">Intense</button>
-                        </div>
+            <!-- Optical Sliders -->
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-3.5">
+                <div>
+                    <div class="flex justify-between font-mono-code text-[11px] mb-1.5">
+                        <label for="iorSlider" class="text-zinc-400">Refractive Index (IOR)</label>
+                        <span id="iorValue" class="text-cyan-300 font-semibold">1.52</span>
                     </div>
+                    <input id="iorSlider" type="range" min="1.00" max="2.42" step="0.01" value="1.52" class="w-full">
+                </div>
 
-                    <!-- Controls -->
-                    <div class="controls-grid">
-                        <div class="control-group">
-                            <label class="form-label" for="blurSlider">
-                                <span>Frost Blur</span>
-                                <span class="label-value"><span id="blurValue">3</span>px</span>
-                            </label>
-                            <input type="range" id="blurSlider" class="slider" min="0" max="24" value="3">
-                        </div>
-
-                        <div class="control-group">
-                            <label class="form-label" for="transparencySlider">
-                                <span>Tint Opacity</span>
-                                <span class="label-value"><span id="transparencyValue">12</span>%</span>
-                            </label>
-                            <input type="range" id="transparencySlider" class="slider" min="2" max="50" value="12">
-                        </div>
-
-                        <div class="control-group">
-                            <label class="form-label" for="radiusSlider">
-                                <span>Corner Radius</span>
-                                <span class="label-value"><span id="radiusValue">36</span>px</span>
-                            </label>
-                            <input type="range" id="radiusSlider" class="slider" min="8" max="64" value="36">
-                        </div>
-
-                        <div class="control-group">
-                            <label class="form-label" for="reflectionSlider">
-                                <span>Specular Reflection</span>
-                                <span class="label-value"><span id="reflectionValue">90</span>%</span>
-                            </label>
-                            <input type="range" id="reflectionSlider" class="slider" min="0" max="100" value="90">
-                        </div>
-
-                        <div class="control-group">
-                            <label class="form-label" for="distortionSlider">
-                                <span>Lens Refraction</span>
-                                <span class="label-value"><span id="distortionValue">75</span>%</span>
-                            </label>
-                            <input type="range" id="distortionSlider" class="slider" min="0" max="100" value="75">
-                        </div>
-
-                        <div class="control-group">
-                            <label class="form-label" for="iridescenceSlider">
-                                <span>Prism Iridescence</span>
-                                <span class="label-value"><span id="iridescenceValue">50</span>%</span>
-                            </label>
-                            <input type="range" id="iridescenceSlider" class="slider" min="0" max="100" value="50">
-                        </div>
-
-                        <div class="control-group">
-                            <label class="form-label" for="glowSlider">
-                                <span>Caustic Glow</span>
-                                <span class="label-value"><span id="glowValue">45</span>%</span>
-                            </label>
-                            <input type="range" id="glowSlider" class="slider" min="0" max="100" value="45">
-                        </div>
+                <div>
+                    <div class="flex justify-between font-mono-code text-[11px] mb-1.5">
+                        <label for="dispSlider" class="text-zinc-400">RGB Dispersion</label>
+                        <span id="dispValue" class="text-fuchsia-300 font-semibold">0.45</span>
                     </div>
+                    <input id="dispSlider" type="range" min="0.00" max="1.20" step="0.02" value="0.45" class="w-full">
+                </div>
 
-                    <!-- Color Tint -->
-                    <div class="control-group">
-                        <label class="form-label"><span>Glass Tint</span></label>
-                        <div class="color-options" role="group" aria-label="Glass color tint">
-                            <button type="button" class="color-btn active" data-color="rgba(255, 255, 255, 0.12)" aria-label="Crystal White tint" title="Crystal White" style="background: linear-gradient(135deg, #ffffff, #dbeafe);"></button>
-                            <button type="button" class="color-btn" data-color="rgba(100, 200, 255, 0.15)" aria-label="Ocean Blue tint" title="Ocean Blue" style="background: linear-gradient(135deg, #7dd3fc, #2563eb);"></button>
-                            <button type="button" class="color-btn" data-color="rgba(255, 110, 175, 0.15)" aria-label="Rose Pink tint" title="Rose Pink" style="background: linear-gradient(135deg, #f9a8d4, #ec4899);"></button>
-                            <button type="button" class="color-btn" data-color="rgba(110, 240, 175, 0.14)" aria-label="Emerald Mint tint" title="Emerald Mint" style="background: linear-gradient(135deg, #6ee7b7, #10b981);"></button>
-                            <button type="button" class="color-btn" data-color="rgba(255, 205, 110, 0.15)" aria-label="Amber Gold tint" title="Amber Gold" style="background: linear-gradient(135deg, #fde68a, #f59e0b);"></button>
-                        </div>
+                <div>
+                    <div class="flex justify-between font-mono-code text-[11px] mb-1.5">
+                        <label for="radSlider" class="text-zinc-400">Lens Radius</label>
+                        <span id="radValue" class="text-amber-300 font-semibold">145px</span>
                     </div>
-
-                    <!-- Actions -->
-                    <div class="action-buttons">
-                        <button type="button" class="btn btn--primary" id="copyCssBtn">Copy CSS</button>
-                        <button type="button" class="btn btn--outline" id="resetBtn" title="Reset to iOS 26 preset (Alt+R)">Reset</button>
-                    </div>
+                    <input id="radSlider" type="range" min="60" max="260" step="1" value="145" class="w-full">
                 </div>
             </div>
-        </main>
+        </div>
+    </footer>
+
+    <!-- CODE SNIPPET EXPORT MODAL -->
+    <div id="snippetModal" class="fixed inset-0 z-40 hidden items-center justify-center p-4 sm:p-6 bg-black/75 backdrop-blur-md" role="dialog" aria-modal="true" aria-labelledby="snippetModalTitle">
+        <div class="glass-panel rounded-3xl w-full max-w-3xl p-5 sm:p-6 text-white flex flex-col max-h-[88vh]">
+            <div class="flex items-start justify-between gap-4 pb-4 border-b border-white/10">
+                <div>
+                    <div class="flex items-center gap-2">
+                        <span class="px-2 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/40 font-mono-code text-[10px] text-cyan-300">READY TO PASTE</span>
+                        <span class="font-mono-code text-[11px] text-zinc-400">Includes your current IOR, Dispersion &amp; Lens Shape</span>
+                    </div>
+                    <h2 id="snippetModalTitle" class="text-lg sm:text-xl font-bold mt-1.5">WebGL Glass Refraction Snippet</h2>
+                </div>
+                <button type="button" id="closeSnippetBtn" aria-label="Close code snippet modal" class="w-8 h-8 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center text-sm font-bold">✕</button>
+            </div>
+
+            <!-- Snippet Format Tabs -->
+            <div class="flex items-center justify-between gap-2 mt-4 mb-3 flex-wrap">
+                <div class="flex items-center gap-1.5 bg-black/40 p-1 rounded-xl border border-white/10">
+                    <button type="button" data-tab="html" class="snippet-tab active px-3 py-1.5 rounded-lg text-xs font-semibold bg-white text-zinc-950">
+                        Single-File HTML + GLSL
+                    </button>
+                    <button type="button" data-tab="glsl" class="snippet-tab px-3 py-1.5 rounded-lg text-xs font-semibold text-zinc-300 hover:text-white">
+                        Fragment Shader Only
+                    </button>
+                </div>
+
+                <button type="button" id="copyCodeActionBtn" class="px-4 py-2 rounded-xl bg-cyan-400 hover:bg-cyan-300 text-zinc-950 font-semibold text-xs flex items-center gap-2 transition-all shadow-lg">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M8 5H6a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2v-1M8 5a2 2 0 002 2h2a2 2 0 002-2M8 5a2 2 0 012-2h2a2 2 0 012 2m0 0h2a2 2 0 012 2v3m2 4H10m0 0l3-3m-3 3l3 3"/>
+                    </svg>
+                    <span id="copyBtnLabel">Copy Snippet</span>
+                </button>
+            </div>
+
+            <!-- Code Viewer -->
+            <div class="relative flex-1 overflow-auto rounded-2xl bg-zinc-950/95 border border-white/10 p-4">
+                <pre id="codePreviewBox" class="selectable-code font-mono-code text-xs text-cyan-100 leading-relaxed whitespace-pre overflow-x-auto"></pre>
+            </div>
+        </div>
     </div>
 
     <!-- Toast Notification -->
-    <div class="toast" id="toast" role="status" aria-live="polite">
-        <span class="toast-text">Optical CSS copied to clipboard!</span>
+    <div id="toast" role="status" aria-live="polite" class="fixed top-20 left-1/2 -translate-x-1/2 z-50 pointer-events-none opacity-0 -translate-y-2 transition-all duration-200">
+        <div class="glass-panel px-4 py-2 rounded-xl text-xs font-mono-code text-cyan-200 border border-cyan-400/50">
+            ✓ Snippet copied to clipboard!
+        </div>
     </div>
+
+    <!-- Vertex Shader -->
+    <script id="vertexShader" type="x-shader/x-vertex">
+        attribute vec2 a_position;
+        varying vec2 v_uv;
+        void main() {
+            v_uv = vec2(a_position.x * 0.5 + 0.5, 0.5 - a_position.y * 0.5);
+            gl_Position = vec4(a_position, 0.0, 1.0);
+        }
+    </script>
+
+    <!-- Fragment Shader: Snell's Law Refraction, Chromatic Dispersion, Schlick Fresnel & Dual Specular Reflections -->
+    <script id="fragmentShader" type="x-shader/x-fragment">
+        precision highp float;
+
+        uniform sampler2D u_texture;
+        uniform vec2 u_resolution;
+        uniform vec2 u_mouse;
+        uniform vec2 u_velocity;
+        uniform float u_radius;
+        uniform float u_ior;
+        uniform float u_dispersion;
+        uniform float u_time;
+        uniform int u_lensType;
+
+        varying vec2 v_uv;
+
+        float sdHexagon(vec2 p, float r) {
+            const vec3 k = vec3(-0.866025404, 0.5, 0.577350269);
+            p = abs(p);
+            p -= 2.0 * min(dot(k.xy, p), 0.0) * k.xy;
+            p -= vec2(clamp(p.x, -k.z * r, k.z * r), r);
+            return length(p) * sign(p.y);
+        }
+
+        float sdRoundBox(vec2 p, vec2 b, float r) {
+            vec2 q = abs(p) - b + r;
+            return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+        }
+
+        mat2 rot(float a) {
+            float s = sin(a), c = cos(a);
+            return mat2(c, -s, s, c);
+        }
+
+        void main() {
+            vec2 fragPx = v_uv * u_resolution;
+            vec4 baseColor = texture2D(u_texture, v_uv);
+            vec2 delta = fragPx - u_mouse;
+
+            vec3 normal = vec3(0.0, 0.0, 1.0);
+            float insideMask = 0.0;
+            float thickness = u_radius * 0.55;
+
+            if (u_lensType == 0) {
+                // 0: Spherical Convex Glass Orb with Subtle Velocity Stretch
+                float speed = clamp(length(u_velocity) * 0.015, 0.0, 0.35);
+                vec2 vDir = length(u_velocity) > 0.001 ? normalize(u_velocity) : vec2(1.0, 0.0);
+                float along = dot(delta, vDir);
+                vec2 perp = delta - vDir * along;
+                vec2 stretched = vDir * (along / (1.0 + speed)) + perp * (1.0 + speed * 0.3);
+
+                float dist = length(stretched);
+                if (dist < u_radius) {
+                    float rNorm = dist / u_radius;
+                    insideMask = 1.0 - smoothstep(0.96, 1.0, rNorm);
+                    float z = sqrt(max(0.002, 1.0 - rNorm * rNorm));
+                    vec2 xy = (dist > 0.0001) ? (stretched / u_radius) : vec2(0.0);
+                    normal = normalize(vec3(xy * 1.18, z));
+                }
+            } else if (u_lensType == 1) {
+                // 1: Liquid Water Ripple Lens
+                float dist = length(delta);
+                float maxR = u_radius * 1.35;
+                if (dist < maxR) {
+                    float rNorm = dist / maxR;
+                    insideMask = 1.0 - smoothstep(0.85, 1.0, rNorm);
+                    float wave = sin(rNorm * 18.0 - u_time * 5.5) * exp(-rNorm * 2.4);
+                    vec2 dir = (dist > 0.0001) ? normalize(delta) : vec2(0.0);
+                    normal = normalize(vec3(dir * (rNorm * 0.65 + wave * 0.45), 1.0));
+                    thickness = u_radius * 0.42;
+                }
+            } else if (u_lensType == 2) {
+                // 2: Faceted Crystal Prism
+                vec2 pRot = rot(u_time * 0.35) * delta;
+                float hexD = sdHexagon(pRot, u_radius * 0.85);
+                if (hexD < 0.0) {
+                    insideMask = 1.0 - smoothstep(-6.0, 0.0, hexD);
+                    float angle = atan(pRot.y, pRot.x);
+                    float sector = floor((angle + 3.14159265) / 1.04719755);
+                    float facetAngle = sector * 1.04719755 - 2.61799387;
+                    vec2 facetDir = rot(-u_time * 0.35) * vec2(cos(facetAngle), sin(facetAngle));
+                    float edgePush = clamp((-hexD) / (u_radius * 0.85), 0.0, 1.0);
+                    normal = normalize(vec3(facetDir * (0.55 + (1.0 - edgePush) * 0.55), 0.82));
+                    thickness = u_radius * 0.65;
+                }
+            } else {
+                // 3: Cylindrical Glass Bar
+                vec2 boxSize = vec2(u_radius * 1.65, u_radius * 0.58);
+                float boxD = sdRoundBox(delta, boxSize, u_radius * 0.58);
+                if (boxD < 0.0) {
+                    insideMask = 1.0 - smoothstep(-5.0, 0.0, boxD);
+                    float ny = clamp(delta.y / boxSize.y, -0.98, 0.98);
+                    float nz = sqrt(max(0.01, 1.0 - ny * ny));
+                    normal = normalize(vec3(delta.x / (boxSize.x * 3.0), ny * 1.15, nz));
+                    thickness = u_radius * 0.52;
+                }
+            }
+
+            if (insideMask <= 0.001) {
+                gl_FragColor = baseColor;
+                return;
+            }
+
+            // Snell's Law Refraction per RGB Wavelength (Chromatic Dispersion)
+            vec3 incident = vec3(0.0, 0.0, -1.0);
+            float spread = u_dispersion * 0.085 * (u_ior - 1.0);
+
+            float iorR = max(1.0, u_ior - spread);
+            float iorG = max(1.0, u_ior);
+            float iorB = max(1.0, u_ior + spread);
+
+            vec3 refrR = refract(incident, normal, 1.0 / iorR);
+            vec3 refrG = refract(incident, normal, 1.0 / iorG);
+            vec3 refrB = refract(incident, normal, 1.0 / iorB);
+
+            vec2 uvR = clamp(v_uv + (refrR.xy / max(0.28, abs(refrR.z))) * (thickness / u_resolution), 0.001, 0.999);
+            vec2 uvG = clamp(v_uv + (refrG.xy / max(0.28, abs(refrG.z))) * (thickness / u_resolution), 0.001, 0.999);
+            vec2 uvB = clamp(v_uv + (refrB.xy / max(0.28, abs(refrB.z))) * (thickness / u_resolution), 0.001, 0.999);
+
+            vec3 refractedColor = vec3(
+                texture2D(u_texture, uvR).r,
+                texture2D(u_texture, uvG).g,
+                texture2D(u_texture, uvB).b
+            );
+
+            // Schlick Fresnel Rim Reflection + Dual Studio Specular Glints
+            float cosTheta = clamp(dot(-incident, normal), 0.0, 1.0);
+            float f0 = pow((1.0 - u_ior) / (1.0 + u_ior), 2.0);
+            float fresnel = f0 + (1.0 - f0) * pow(1.0 - cosTheta, 3.4);
+
+            vec3 keyLight = normalize(vec3(-0.45, -0.65, 0.62));
+            vec3 keyHalf = normalize(keyLight - incident);
+            float keySpec = pow(max(dot(normal, keyHalf), 0.0), 72.0) * 0.92;
+
+            vec3 rimLight = normalize(vec3(0.55, 0.58, 0.58));
+            vec3 rimHalf = normalize(rimLight - incident);
+            float rimSpec = pow(max(dot(normal, rimHalf), 0.0), 28.0) * 0.22;
+
+            // Subtle environment sky/floor reflection gradient mapped along reflected ray
+            vec3 reflRay = reflect(incident, normal);
+            vec3 envReflect = mix(vec3(0.76, 0.91, 1.0), vec3(1.0, 0.97, 0.94), smoothstep(-0.6, 0.6, -reflRay.y));
+
+            vec3 finalGlass =
+                refractedColor * 0.97 +
+                envReflect * fresnel * 0.58 +
+                vec3(1.0) * (keySpec + rimSpec);
+
+            gl_FragColor = vec4(mix(baseColor.rgb, finalGlass, insideMask), 1.0);
+        }
+    </script>
 
     <script src="app.js"></script>
 </body>

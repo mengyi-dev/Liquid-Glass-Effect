@@ -21,112 +21,86 @@ function loadAppExports() {
 }
 
 const {
-  PRESETS,
-  formatCssNumber,
-  applyTransparencyToTint,
-  extractRgbPrefix,
-  clampDragPosition,
-  computeSurfaceLight,
-  computeLensDisplacementPixel,
-  findMatchingPreset,
-  generateCSS
+  MATERIAL_PRESETS,
+  LENS_NAMES,
+  getMaterialName,
+  getPresetParams,
+  clampOpticalParams,
+  generateFragmentShaderCode,
+  generateFullHtmlSnippet
 } = loadAppExports();
 
-test("formatCssNumber trims floating-point noise cleanly", () => {
-  assert.equal(formatCssNumber(0.1 + 0.2, 3), "0.3");
-  assert.equal(formatCssNumber(20.0, 1), "20");
-  assert.equal(formatCssNumber(NaN, 2), "0");
+test("getMaterialName classifies IOR ranges accurately", () => {
+  assert.equal(getMaterialName(1.0), "Air");
+  assert.equal(getMaterialName(1.33), "Water");
+  assert.equal(getMaterialName(1.52), "Crown Glass");
+  assert.equal(getMaterialName(1.77), "Sapphire");
+  assert.equal(getMaterialName(2.42), "Diamond");
 });
 
-test("applyTransparencyToTint replaces alpha and clamps bounds", () => {
-  assert.equal(
-    applyTransparencyToTint("rgba(255, 255, 255, 0.14)", 25),
-    "rgba(255, 255, 255, 0.25)"
-  );
-  assert.equal(
-    applyTransparencyToTint("rgba(100, 200, 255, 0.16)", 150),
-    "rgba(100, 200, 255, 1)"
-  );
-  assert.equal(
-    applyTransparencyToTint("rgba(100, 200, 255, 0.16)", -10),
-    "rgba(100, 200, 255, 0)"
-  );
+test("getPresetParams and clampOpticalParams enforce valid optical ranges", () => {
+  assert.equal(getPresetParams("water").ior, 1.33);
+  assert.equal(getPresetParams("diamond").ior, 2.42);
+  assert.equal(getPresetParams("unknown").ior, MATERIAL_PRESETS.glass.ior);
+
+  const clamped = clampOpticalParams({ ior: 5.0, dispersion: -2, radius: 999, lensType: 99 });
+  assert.equal(clamped.ior, 2.42);
+  assert.equal(clamped.dispersion, 0.0);
+  assert.equal(clamped.radius, 260);
+  assert.equal(clamped.lensType, 0);
 });
 
-test("clampDragPosition keeps draggable glass inside stage bounds", () => {
-  assert.deepEqual({ ...clampDragPosition(-50, -20, 340, 215, 900, 540) }, { x: 0, y: 0 });
-  assert.deepEqual({ ...clampDragPosition(900, 540, 340, 215, 900, 540) }, { x: 560, y: 325 });
-  assert.deepEqual({ ...clampDragPosition(0, 0, 340, 215, 900, 540) }, { x: 0, y: 0 });
+test("generateFragmentShaderCode adapts to all 4 lens geometries with Snell GLSL", () => {
+  for (const lensType of [0, 1, 2, 3]) {
+    const glsl = generateFragmentShaderCode({
+      ior: 1.52,
+      dispersion: 0.45,
+      radius: 145,
+      lensType
+    });
+    assert.ok(glsl.includes(LENS_NAMES[lensType]), `Missing lens label for type ${lensType}`);
+    assert.match(glsl, /refract\(incident,\s*normal/);
+    assert.match(glsl, /reflect\(incident,\s*normal\)/);
+    assert.match(glsl, /gl_FragColor\s*=/);
+  }
 });
 
-test("computeSurfaceLight maps pointer position to specular coords and 3D tilt", () => {
-  const rect = { left: 100, top: 100, width: 200, height: 100 };
-  const center = computeSurfaceLight(200, 150, rect);
-  assert.equal(center.lightX, 50);
-  assert.equal(center.lightY, 50);
-  assert.equal(center.tiltX, 0);
-  assert.equal(center.tiltY, 0);
+test("generateFullHtmlSnippet outputs valid HTML with syntactically valid JS", () => {
+  const html = generateFullHtmlSnippet({
+    ior: 2.42,
+    dispersion: 0.95,
+    radius: 180,
+    lensType: 2
+  });
+  assert.match(html, /<!DOCTYPE html>/);
+  assert.match(html, /u_ior.*2\.42/);
+  assert.match(html, /u_dispersion.*0\.95/);
 
-  const topLeft = computeSurfaceLight(100, 100, rect);
-  assert.equal(topLeft.lightX, 0);
-  assert.equal(topLeft.lightY, 0);
-  assert.ok(topLeft.tiltX > 0);
-  assert.ok(topLeft.tiltY < 0);
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/gi)];
+  assert.equal(scripts.length, 1);
+  assert.doesNotThrow(() => new vm.Script(scripts[0][1], { filename: "exported-snippet.js" }));
 });
 
-test("computeLensDisplacementPixel bends edges strongly and keeps center neutral", () => {
-  const center = computeLensDisplacementPixel(0.5, 0.5);
-  assert.ok(Math.abs(center.r - 128) <= 2);
-  assert.ok(Math.abs(center.g - 128) <= 2);
-
-  const leftEdge = computeLensDisplacementPixel(0.02, 0.5);
-  const rightEdge = computeLensDisplacementPixel(0.98, 0.5);
-  assert.ok(leftEdge.r > 180, `Expected strong positive R displacement at left bevel, got ${leftEdge.r}`);
-  assert.ok(rightEdge.r < 76, `Expected strong negative R displacement at right bevel, got ${rightEdge.r}`);
-});
-
-test("findMatchingPreset detects exact presets and returns null for custom states", () => {
-  assert.equal(findMatchingPreset(PRESETS["iOS 26"]), "iOS 26");
-  assert.equal(findMatchingPreset(PRESETS["Clean"]), "Clean");
-  assert.equal(findMatchingPreset(PRESETS["Intense"]), "Intense");
-  assert.equal(findMatchingPreset({ ...PRESETS["iOS 26"], blur: 32 }), null);
-  assert.equal(extractRgbPrefix("rgba(100, 200, 255, 0.16)"), "rgba(100,200,255");
-});
-
-test("generateCSS outputs real optical refraction & Fresnel reflection CSS", () => {
-  const css = generateCSS(PRESETS["iOS 26"]);
-  assert.match(css, /\.liquid-glass\s*\{/);
-  assert.match(css, /position:\s*relative;/);
-  assert.match(css, /overflow:\s*hidden;/);
-  assert.match(css, /backdrop-filter:\s*url\(#liquid-glass-refraction\)/);
-  assert.match(css, /\.liquid-glass::before\s*\{/);
-  assert.match(css, /conic-gradient/);
-  assert.match(css, /\.liquid-glass::after\s*\{/);
-  assert.doesNotMatch(css, /00000000/);
-});
-
-test("index.html wires optical SVG filter, reflection slider, and preview asset exists", () => {
+test("index.html wires WebGL shaders, UI controls, modal, and valid preview GIF exists", () => {
   const html = fs.readFileSync(path.join(rootDir, "index.html"), "utf8");
   for (const id of [
-    "liquid-glass-refraction",
-    "refractionMapImage",
-    "refractionDisplacement",
-    "glassStage",
-    "glassElement",
-    "themeToggle",
-    "blurSlider",
-    "transparencySlider",
-    "radiusSlider",
-    "reflectionSlider",
-    "distortionSlider",
-    "iridescenceSlider",
-    "glowSlider",
-    "copyCssBtn",
-    "resetBtn",
+    "glCanvas",
+    "vertexShader",
+    "fragmentShader",
+    "telemetryReadout",
+    "iorSlider",
+    "dispSlider",
+    "radSlider",
+    "openSnippetBtn",
+    "snippetModal",
+    "codePreviewBox",
+    "copyCodeActionBtn",
     "toast"
   ]) {
     assert.ok(html.includes(`id="${id}"`), `Missing element id="${id}"`);
   }
+  assert.match(html, /refract\(incident,\s*normal/);
+
   const gifPath = path.join(rootDir, "assets", "preview.gif");
   assert.ok(fs.existsSync(gifPath), "Missing assets/preview.gif");
   const header = fs.readFileSync(gifPath).subarray(0, 6).toString("ascii");

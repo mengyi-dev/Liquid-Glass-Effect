@@ -1,637 +1,741 @@
-// Optical Presets
-const PRESETS = {
-  "iOS 26": {
-    blur: 3,
-    transparency: 12,
-    borderRadius: 36,
-    reflection: 90,
-    distortion: 75,
-    iridescence: 50,
-    glow: 45,
-    colorTint: "rgba(255, 255, 255, 0.12)"
-  },
-  "Clean": {
-    blur: 2,
-    transparency: 7,
-    borderRadius: 26,
-    reflection: 75,
-    distortion: 48,
-    iridescence: 22,
-    glow: 24,
-    colorTint: "rgba(255, 255, 255, 0.12)"
-  },
-  "Intense": {
-    blur: 7,
-    transparency: 16,
-    borderRadius: 44,
-    reflection: 98,
-    distortion: 96,
-    iridescence: 78,
-    glow: 70,
-    colorTint: "rgba(100, 200, 255, 0.15)"
-  }
+const MATERIAL_PRESETS = {
+    water: { ior: 1.33, dispersion: 0.22, label: 'Water' },
+    glass: { ior: 1.52, dispersion: 0.45, label: 'Crown Glass' },
+    diamond: { ior: 2.42, dispersion: 0.95, label: 'Diamond' }
 };
 
-// Application state
-let currentSettings = { ...PRESETS["iOS 26"] };
+const LENS_NAMES = {
+    0: 'Spherical Orb',
+    1: 'Liquid Ripple',
+    2: 'Crystal Prism',
+    3: 'Cylinder Bar'
+};
 
-// Pure optical & geometry helpers (shared by browser UI and Node tests)
-function formatCssNumber(value, decimals = 3) {
-  const num = Number(value);
-  if (!Number.isFinite(num)) return "0";
-  return Number(num.toFixed(decimals)).toString();
+const SCENE_IDS = ['editorial', 'chromatic', 'calibration'];
+
+function getMaterialName(ior) {
+    const val = Number(ior);
+    if (val < 1.15) return 'Air';
+    if (val < 1.40) return 'Water';
+    if (val < 1.65) return 'Crown Glass';
+    if (val < 2.00) return 'Sapphire';
+    return 'Diamond';
 }
 
-function applyTransparencyToTint(colorTint, transparencyPercent) {
-  const alpha = Math.max(0, Math.min(1, Number(transparencyPercent) / 100));
-  return String(colorTint).replace(/[\d.]+\)$/, `${formatCssNumber(alpha, 3)})`);
+function getPresetParams(presetKey) {
+    return MATERIAL_PRESETS[presetKey] || MATERIAL_PRESETS.glass;
 }
 
-function extractRgbPrefix(rgbaString) {
-  const match = String(rgbaString).match(/^rgba?\(\s*\d+\s*,\s*\d+\s*,\s*\d+/i);
-  return match ? match[0].replace(/\s+/g, "") : String(rgbaString);
+function clampOpticalParams(params) {
+    return {
+        ior: Math.max(1.0, Math.min(2.42, Number(params.ior) || 1.52)),
+        dispersion: Math.max(0.0, Math.min(1.2, Number(params.dispersion) || 0.45)),
+        radius: Math.max(60, Math.min(260, Math.round(Number(params.radius) || 145))),
+        lensType: [0, 1, 2, 3].includes(Number(params.lensType)) ? Number(params.lensType) : 0
+    };
 }
 
-function clampDragPosition(x, y, elemWidth, elemHeight, containerWidth, containerHeight) {
-  const maxX = Math.max(0, containerWidth - elemWidth);
-  const maxY = Math.max(0, containerHeight - elemHeight);
-  return {
-    x: Math.max(0, Math.min(maxX, x)),
-    y: Math.max(0, Math.min(maxY, y))
-  };
-}
-
-/**
- * Compute normalized specular light coordinates and subtle 3D tilt angles
- * from a pointer position relative to the glass element's bounding box.
- */
-function computeSurfaceLight(pointerX, pointerY, rect) {
-  const safeW = Math.max(1, Number(rect.width) || 1);
-  const safeH = Math.max(1, Number(rect.height) || 1);
-  const nx = Math.max(0, Math.min(1, (pointerX - rect.left) / safeW));
-  const ny = Math.max(0, Math.min(1, (pointerY - rect.top) / safeH));
-
-  const dx = nx - 0.5;
-  const dy = ny - 0.5;
-  const angleDeg = ((Math.atan2(dy, dx) * 180) / Math.PI + 450) % 360;
-
-  return {
-    lightX: Number((nx * 100).toFixed(1)),
-    lightY: Number((ny * 100).toFixed(1)),
-    angleDeg: Number(angleDeg.toFixed(1)),
-    tiltX: Number((-dy * 12).toFixed(2)),
-    tiltY: Number((dx * 12).toFixed(2))
-  };
-}
-
-/**
- * Compute convex rounded-bevel lens displacement vector (R, G in [0..255]) at
- * normalized coordinate (u, v) in [0..1] for an SVG <feDisplacementMap> shader.
- * Uses a rounded-rectangle signed distance field so edges & corners bend light
- * smoothly inward like real thick curved crystal glass.
- */
-function computeLensDisplacementPixel(u, v, bevelWidth = 0.24, cornerRatio = 0.22) {
-  const cx = u - 0.5;
-  const cy = v - 0.5;
-  const half = 0.5;
-  const r = Math.min(0.48, Math.max(0.05, cornerRatio));
-
-  const px = Math.abs(cx) - (half - r);
-  const py = Math.abs(cy) - (half - r);
-  const qx = Math.max(px, 0);
-  const qy = Math.max(py, 0);
-  const sdf = Math.hypot(qx, qy) + Math.min(Math.max(px, py), 0) - r;
-  const edgeDist = Math.max(0, -sdf) * 2; // 0 at border, 1 at deep center
-
-  if (edgeDist >= bevelWidth) {
-    // Gentle convex dome magnification across the flat center
-    const rVal = Math.max(0, Math.min(255, Math.round(128 - cx * 16)));
-    const gVal = Math.max(0, Math.min(255, Math.round(128 - cy * 16)));
-    return { r: rVal, g: gVal };
-  }
-
-  // Smooth cubic bevel slope near the rounded glass rim
-  const t = Math.max(0, Math.min(1, (bevelWidth - edgeDist) / bevelWidth));
-  const curve = t * t * (3 - 2 * t);
-
-  // Outward SDF gradient gives exact perpendicular normal on sides AND rounded corners
-  let nx = 0;
-  let ny = 0;
-  if (qx > 0 || qy > 0) {
-    const len = Math.hypot(qx, qy) || 1;
-    nx = (cx >= 0 ? 1 : -1) * (qx / len);
-    ny = (cy >= 0 ? 1 : -1) * (qy / len);
-  } else if (px > py) {
-    nx = cx >= 0 ? 1 : -1;
-  } else {
-    ny = cy >= 0 ? 1 : -1;
-  }
-
-  const strength = 120 * curve;
-  const rVal = Math.max(0, Math.min(255, Math.round(128 - nx * strength)));
-  const gVal = Math.max(0, Math.min(255, Math.round(128 - ny * strength)));
-  return { r: rVal, g: gVal };
-}
-
-function findMatchingPreset(settings, presetsMap = PRESETS) {
-  for (const presetName of Object.keys(presetsMap)) {
-    const preset = presetsMap[presetName];
-    const matches = Object.keys(preset).every((key) => {
-      if (typeof preset[key] === "number") {
-        return Math.abs(Number(settings[key]) - preset[key]) < 0.5;
-      }
-      return extractRgbPrefix(settings[key]) === extractRgbPrefix(preset[key]);
-    });
-    if (matches) return presetName;
-  }
-  return null;
-}
-
-function generateCSS(settings = currentSettings) {
-  const reflection = Number(settings.reflection ?? 85) / 100;
-  const glow = Number(settings.glow) / 100;
-  const distortion = Number(settings.distortion) / 100;
-  const iridescence = Number(settings.iridescence) / 100;
-  const colorTint = applyTransparencyToTint(settings.colorTint, settings.transparency);
-  const displacementScale = formatCssNumber(distortion * 42, 1);
-
-  return `/* Real Optical Liquid Glass (pair with #liquid-glass-refraction SVG filter for edge bending) */
-.liquid-glass {
-  position: relative;
-  overflow: hidden;
-  border-radius: ${formatCssNumber(settings.borderRadius, 1)}px;
-  background: linear-gradient(
-    132deg,
-    rgba(255, 255, 255, ${formatCssNumber(0.28 * reflection, 3)}) 0%,
-    ${colorTint} 38%,
-    rgba(255, 255, 255, 0.03) 68%,
-    rgba(255, 255, 255, ${formatCssNumber(0.18 * reflection, 3)}) 100%
-  );
-  backdrop-filter: url(#liquid-glass-refraction) blur(${formatCssNumber(settings.blur, 1)}px) saturate(185%) contrast(1.06) brightness(1.06);
-  -webkit-backdrop-filter: blur(${formatCssNumber(settings.blur, 1)}px) saturate(185%) contrast(1.06) brightness(1.06);
-  box-shadow:
-    0 24px 54px -10px rgba(0, 0, 0, ${formatCssNumber(0.32 + glow * 0.2, 3)}),
-    inset 0 1.5px 1.5px rgba(255, 255, 255, ${formatCssNumber(0.78 * reflection, 3)}),
-    inset 0 -2px 4px rgba(255, 255, 255, ${formatCssNumber(0.28 * reflection, 3)}),
-    inset 2px 0 3px rgba(255, 255, 255, ${formatCssNumber(0.32 * reflection, 3)}),
-    0 0 0 1px rgba(255, 255, 255, 0.24);
-}
-
-/* Fresnel bevel edge reflection */
-.liquid-glass::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  padding: 1.5px;
-  pointer-events: none;
-  background: conic-gradient(
-    from 132deg at 28% 20%,
-    rgba(255, 255, 255, 0.95) 0deg,
-    rgba(186, 230, 253, 0.72) 55deg,
-    rgba(255, 255, 255, 0.12) 130deg,
-    rgba(244, 114, 182, 0.42) 195deg,
-    rgba(255, 255, 255, 0.85) 265deg,
-    rgba(255, 255, 255, 0.95) 360deg
-  );
-  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  mask-composite: exclude;
-  opacity: ${formatCssNumber(0.35 + 0.65 * reflection, 3)};
-}
-
-/* Specular reflection + prismatic iridescence sheen */
-.liquid-glass::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  background:
-    radial-gradient(260px circle at 28% 20%, rgba(255, 255, 255, ${formatCssNumber(0.62 * reflection, 3)}), transparent 68%),
-    linear-gradient(125deg, rgba(125, 211, 252, ${formatCssNumber(0.24 * iridescence, 3)}), transparent 35%, rgba(244, 114, 182, ${formatCssNumber(0.2 * iridescence, 3)}) 65%, transparent);
-  mix-blend-mode: screen;
-}
-/* Suggested SVG <feDisplacementMap scale="${displacementScale}"> for current refraction slider */`;
-}
-
-// Browser UI state & DOM references
-let glassStage, glassElement, themeToggle, sliders, valueDisplays, presetButtons, colorButtons, copyCssBtn, resetBtn, toast;
-let refractionMapImage, refractionDisplacement, refractionBlur;
-let isDragging = false;
-let isPositionedFree = false;
-let startX = 0;
-let startY = 0;
-let initialLeft = 0;
-let initialTop = 0;
-let toastTimer = null;
-
-function getPointerCoords(event) {
-  if (event.touches && event.touches.length > 0) {
-    return { x: event.touches[0].clientX, y: event.touches[0].clientY };
-  }
-  return { x: event.clientX, y: event.clientY };
-}
-
-function buildRefractionDisplacementMap() {
-  if (!refractionMapImage || typeof document === "undefined") return;
-  const width = 340;
-  const height = 215;
-  const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
-
-  const imgData = ctx.createImageData(width, height);
-  const data = imgData.data;
-  const cornerRatio = Math.max(0.08, Math.min(0.45, currentSettings.borderRadius / height));
-
-  for (let y = 0; y < height; y++) {
-    const v = y / (height - 1);
-    for (let x = 0; x < width; x++) {
-      const u = x / (width - 1);
-      const { r, g } = computeLensDisplacementPixel(u, v, 0.28, cornerRatio);
-      const idx = (y * width + x) * 4;
-      data[idx] = r;
-      data[idx + 1] = g;
-      data[idx + 2] = 128;
-      data[idx + 3] = 255;
+function generateLensGeometryGlsl(lensType) {
+    if (lensType === 1) {
+        return `    // 1. Liquid Water Ripple Normal
+    float dist = length(delta);
+    float maxR = u_radius * 1.35;
+    if (dist >= maxR) {
+        gl_FragColor = baseColor;
+        return;
     }
-  }
-
-  ctx.putImageData(imgData, 0, 0);
-  const dataUrl = canvas.toDataURL("image/png");
-  refractionMapImage.setAttribute("href", dataUrl);
-  refractionMapImage.setAttributeNS("http://www.w3.org/1999/xlink", "xlink:href", dataUrl);
-}
-
-function initializeElements() {
-  glassStage = document.getElementById("glassStage");
-  glassElement = document.getElementById("glassElement");
-  themeToggle = document.getElementById("themeToggle");
-  copyCssBtn = document.getElementById("copyCssBtn");
-  resetBtn = document.getElementById("resetBtn");
-  toast = document.getElementById("toast");
-  refractionMapImage = document.getElementById("refractionMapImage");
-  refractionDisplacement = document.getElementById("refractionDisplacement");
-  refractionBlur = document.getElementById("refractionBlur");
-
-  sliders = {
-    blur: document.getElementById("blurSlider"),
-    transparency: document.getElementById("transparencySlider"),
-    borderRadius: document.getElementById("radiusSlider"),
-    reflection: document.getElementById("reflectionSlider"),
-    distortion: document.getElementById("distortionSlider"),
-    iridescence: document.getElementById("iridescenceSlider"),
-    glow: document.getElementById("glowSlider")
-  };
-
-  valueDisplays = {
-    blur: document.getElementById("blurValue"),
-    transparency: document.getElementById("transparencyValue"),
-    borderRadius: document.getElementById("radiusValue"),
-    reflection: document.getElementById("reflectionValue"),
-    distortion: document.getElementById("distortionValue"),
-    iridescence: document.getElementById("iridescenceValue"),
-    glow: document.getElementById("glowValue")
-  };
-
-  presetButtons = document.querySelectorAll(".preset-btn");
-  colorButtons = document.querySelectorAll(".color-btn");
-}
-
-function updateLightFromPointer(clientX, clientY) {
-  if (!glassElement) return;
-  const rect = glassElement.getBoundingClientRect();
-  const light = computeSurfaceLight(clientX, clientY, rect);
-  glassElement.style.setProperty("--light-x", `${light.lightX}%`);
-  glassElement.style.setProperty("--light-y", `${light.lightY}%`);
-  glassElement.style.setProperty("--light-angle", `${light.angleDeg}deg`);
-  if (!isDragging) {
-    glassElement.style.setProperty("--tilt-x", `${light.tiltX}deg`);
-    glassElement.style.setProperty("--tilt-y", `${light.tiltY}deg`);
-  }
-}
-
-function resetSurfaceTilt() {
-  if (!glassElement) return;
-  glassElement.style.setProperty("--tilt-x", "0deg");
-  glassElement.style.setProperty("--tilt-y", "0deg");
-}
-
-function initializeEventListeners() {
-  Object.keys(sliders).forEach((key) => {
-    sliders[key].addEventListener("input", (e) => updateSetting(key, e.target.value));
-  });
-
-  presetButtons.forEach((btn) => {
-    btn.addEventListener("click", () => applyPreset(btn.dataset.preset));
-  });
-
-  colorButtons.forEach((btn) => {
-    btn.addEventListener("click", () => selectColor(btn.dataset.color));
-  });
-
-  copyCssBtn.addEventListener("click", copyCSS);
-  resetBtn.addEventListener("click", resetSettings);
-  themeToggle.addEventListener("click", toggleTheme);
-
-  // Real-time specular reflection & Fresnel rim tracking across the optical stage
-  glassStage.addEventListener("mousemove", (e) => {
-    updateLightFromPointer(e.clientX, e.clientY);
-  });
-
-  glassStage.addEventListener("mouseleave", () => {
-    resetSurfaceTilt();
-  });
-}
-
-function initializeDragFunctionality() {
-  glassElement.addEventListener("mousedown", startDrag);
-  document.addEventListener("mousemove", drag);
-  document.addEventListener("mouseup", endDrag);
-
-  glassElement.addEventListener("touchstart", startDrag, { passive: false });
-  document.addEventListener("touchmove", drag, { passive: false });
-  document.addEventListener("touchend", endDrag);
-}
-
-function startDrag(e) {
-  isDragging = true;
-  glassElement.classList.add("dragging");
-
-  const stageRect = glassStage.getBoundingClientRect();
-  const elemRect = glassElement.getBoundingClientRect();
-
-  initialLeft = elemRect.left - stageRect.left;
-  initialTop = elemRect.top - stageRect.top;
-
-  isPositionedFree = true;
-  glassElement.style.left = `${initialLeft}px`;
-  glassElement.style.top = `${initialTop}px`;
-  glassElement.style.transform = "scale(1.03)";
-
-  const point = getPointerCoords(e);
-  startX = point.x;
-  startY = point.y;
-  updateLightFromPointer(point.x, point.y);
-
-  e.preventDefault();
-}
-
-function drag(e) {
-  if (!isDragging) return;
-  e.preventDefault();
-
-  const point = getPointerCoords(e);
-  const stageRect = glassStage.getBoundingClientRect();
-  const elemRect = glassElement.getBoundingClientRect();
-
-  const clamped = clampDragPosition(
-    initialLeft + (point.x - startX),
-    initialTop + (point.y - startY),
-    elemRect.width,
-    elemRect.height,
-    stageRect.width,
-    stageRect.height
-  );
-
-  glassElement.style.left = `${clamped.x}px`;
-  glassElement.style.top = `${clamped.y}px`;
-  updateLightFromPointer(point.x, point.y);
-}
-
-function endDrag() {
-  if (!isDragging) return;
-  isDragging = false;
-  glassElement.classList.remove("dragging");
-  if (isPositionedFree) {
-    glassElement.style.transform = "rotateX(var(--tilt-x)) rotateY(var(--tilt-y))";
-  }
-}
-
-function updateSetting(key, value) {
-  currentSettings[key] = parseFloat(value);
-  valueDisplays[key].textContent = value;
-  applySettings();
-  updateActivePreset();
-}
-
-function applySettings() {
-  const root = document.documentElement;
-  const tintWithAlpha = applyTransparencyToTint(
-    currentSettings.colorTint,
-    currentSettings.transparency
-  );
-
-  root.style.setProperty("--glass-blur", `${currentSettings.blur}px`);
-  root.style.setProperty("--glass-transparency", formatCssNumber(currentSettings.transparency / 100, 3));
-  root.style.setProperty("--glass-radius", `${currentSettings.borderRadius}px`);
-  root.style.setProperty("--glass-reflection", formatCssNumber(currentSettings.reflection / 100, 3));
-  root.style.setProperty("--glass-iridescence", formatCssNumber(currentSettings.iridescence / 100, 3));
-  root.style.setProperty("--glass-glow", formatCssNumber(currentSettings.glow / 100, 3));
-  root.style.setProperty("--glass-distortion", formatCssNumber(currentSettings.distortion / 100, 3));
-  root.style.setProperty("--glass-color-tint", tintWithAlpha);
-
-  if (refractionDisplacement) {
-    const scale = (currentSettings.distortion / 100) * 54;
-    refractionDisplacement.setAttribute("scale", formatCssNumber(scale, 1));
-  }
-  if (refractionBlur) {
-    const blurStd = Math.max(0, currentSettings.blur * 0.45);
-    refractionBlur.setAttribute("stdDeviation", formatCssNumber(blurStd, 2));
-  }
-}
-
-function centerGlassElement() {
-  if (!glassElement) return;
-  isPositionedFree = false;
-  glassElement.style.left = "50%";
-  glassElement.style.top = "50%";
-  glassElement.style.transform =
-    "translate(-50%, -50%) rotateX(var(--tilt-x)) rotateY(var(--tilt-y))";
-  glassElement.style.zIndex = "";
-}
-
-function syncColorButtons(colorValue) {
-  const targetPrefix = extractRgbPrefix(colorValue);
-  colorButtons.forEach((btn) => {
-    const isMatch = extractRgbPrefix(btn.dataset.color) === targetPrefix;
-    btn.classList.toggle("active", isMatch);
-    btn.setAttribute("aria-pressed", String(isMatch));
-  });
-}
-
-function applyPreset(presetName) {
-  const preset = PRESETS[presetName];
-  if (!preset) return;
-
-  currentSettings = { ...preset };
-  Object.keys(sliders).forEach((key) => {
-    if (currentSettings[key] !== undefined) {
-      sliders[key].value = currentSettings[key];
-      valueDisplays[key].textContent = currentSettings[key];
+    float rNorm = dist / maxR;
+    float mask = 1.0 - smoothstep(0.85, 1.0, rNorm);
+    float wave = sin(rNorm * 18.0 - u_time * 5.5) * exp(-rNorm * 2.4);
+    vec2 dir = (dist > 0.0001) ? normalize(delta) : vec2(0.0);
+    vec3 normal = normalize(vec3(dir * (rNorm * 0.65 + wave * 0.45), 1.0));
+    float thickness = u_radius * 0.42;`;
     }
-  });
-
-  syncColorButtons(preset.colorTint);
-  applySettings();
-
-  presetButtons.forEach((btn) => {
-    const isActive = btn.dataset.preset === presetName;
-    btn.classList.toggle("active", isActive);
-    btn.setAttribute("aria-pressed", String(isActive));
-  });
-
-  centerGlassElement();
+    if (lensType === 2) {
+        return `    // 1. Faceted Crystal Prism Normal
+    float s = sin(u_time * 0.35), c = cos(u_time * 0.35);
+    vec2 pRot = mat2(c, -s, s, c) * delta;
+    const vec3 k = vec3(-0.866025404, 0.5, 0.577350269);
+    vec2 hp = abs(pRot);
+    hp -= 2.0 * min(dot(k.xy, hp), 0.0) * k.xy;
+    hp -= vec2(clamp(hp.x, -k.z * (u_radius * 0.85), k.z * (u_radius * 0.85)), u_radius * 0.85);
+    float hexD = length(hp) * sign(hp.y);
+    if (hexD >= 0.0) {
+        gl_FragColor = baseColor;
+        return;
+    }
+    float mask = 1.0 - smoothstep(-6.0, 0.0, hexD);
+    float angle = atan(pRot.y, pRot.x);
+    float sector = floor((angle + 3.14159265) / 1.04719755);
+    float facetAngle = sector * 1.04719755 - 2.61799387;
+    vec2 facetDir = mat2(c, s, -s, c) * vec2(cos(facetAngle), sin(facetAngle));
+    float edgePush = clamp((-hexD) / (u_radius * 0.85), 0.0, 1.0);
+    vec3 normal = normalize(vec3(facetDir * (0.55 + (1.0 - edgePush) * 0.55), 0.82));
+    float thickness = u_radius * 0.65;`;
+    }
+    if (lensType === 3) {
+        return `    // 1. Cylindrical Glass Bar Normal
+    vec2 boxSize = vec2(u_radius * 1.65, u_radius * 0.58);
+    vec2 q = abs(delta) - boxSize + u_radius * 0.58;
+    float boxD = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - u_radius * 0.58;
+    if (boxD >= 0.0) {
+        gl_FragColor = baseColor;
+        return;
+    }
+    float mask = 1.0 - smoothstep(-5.0, 0.0, boxD);
+    float ny = clamp(delta.y / boxSize.y, -0.98, 0.98);
+    float nz = sqrt(max(0.01, 1.0 - ny * ny));
+    vec3 normal = normalize(vec3(delta.x / (boxSize.x * 3.0), ny * 1.15, nz));
+    float thickness = u_radius * 0.52;`;
+    }
+    return `    // 1. Spherical Convex Glass Dome Normal
+    float dist = length(delta);
+    if (dist >= u_radius) {
+        gl_FragColor = baseColor;
+        return;
+    }
+    float rNorm = dist / u_radius;
+    float mask = 1.0 - smoothstep(0.95, 1.0, rNorm);
+    float z = sqrt(max(0.002, 1.0 - rNorm * rNorm));
+    vec2 xy = (dist > 0.0001) ? (delta / u_radius) : vec2(0.0);
+    vec3 normal = normalize(vec3(xy * 1.18, z));
+    float thickness = u_radius * 0.55;`;
 }
 
-function selectColor(colorValue) {
-  currentSettings.colorTint = colorValue;
-  syncColorButtons(colorValue);
-  applySettings();
-  updateActivePreset();
-}
+function generateFragmentShaderCode(params) {
+    const safe = clampOpticalParams(params);
+    const lensName = LENS_NAMES[safe.lensType] || LENS_NAMES[0];
+    const lensBlock = generateLensGeometryGlsl(safe.lensType);
 
-function updateActivePreset() {
-  const matchingPreset = findMatchingPreset(currentSettings, PRESETS);
-  presetButtons.forEach((btn) => {
-    const isActive = btn.dataset.preset === matchingPreset;
-    btn.classList.toggle("active", isActive);
-    btn.setAttribute("aria-pressed", String(isActive));
-  });
-}
+    return `precision highp float;
 
-function resetSettings() {
-  applyPreset("iOS 26");
-}
+uniform sampler2D u_texture;
+uniform vec2 u_resolution;
+uniform vec2 u_mouse;
+uniform float u_radius;     // Lens: ${lensName} (${safe.radius}.0px)
+uniform float u_ior;        // Current: ${safe.ior.toFixed(2)} (${getMaterialName(safe.ior)})
+uniform float u_dispersion; // Current: ${safe.dispersion.toFixed(2)}
+uniform float u_time;
+varying vec2 v_uv;
 
-function copyCSS() {
-  const css = generateCSS(currentSettings);
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(css).then(
-      () => showToast("Optical CSS copied to clipboard!"),
-      () => fallbackCopyCSS(css)
+void main() {
+    vec2 fragPx = v_uv * u_resolution;
+    vec4 baseColor = texture2D(u_texture, v_uv);
+    vec2 delta = fragPx - u_mouse;
+
+${lensBlock}
+
+    // 2. Snell's Law Refraction + RGB Chromatic Dispersion
+    vec3 incident = vec3(0.0, 0.0, -1.0);
+    float spread = u_dispersion * 0.085 * (u_ior - 1.0);
+
+    vec3 refrR = refract(incident, normal, 1.0 / max(1.0, u_ior - spread));
+    vec3 refrG = refract(incident, normal, 1.0 / max(1.0, u_ior));
+    vec3 refrB = refract(incident, normal, 1.0 / max(1.0, u_ior + spread));
+
+    vec2 uvR = clamp(v_uv + (refrR.xy / max(0.28, abs(refrR.z))) * (thickness / u_resolution), 0.001, 0.999);
+    vec2 uvG = clamp(v_uv + (refrG.xy / max(0.28, abs(refrG.z))) * (thickness / u_resolution), 0.001, 0.999);
+    vec2 uvB = clamp(v_uv + (refrB.xy / max(0.28, abs(refrB.z))) * (thickness / u_resolution), 0.001, 0.999);
+
+    vec3 refracted = vec3(
+        texture2D(u_texture, uvR).r,
+        texture2D(u_texture, uvG).g,
+        texture2D(u_texture, uvB).b
     );
-  } else {
-    fallbackCopyCSS(css);
-  }
+
+    // 3. Schlick Fresnel Reflection + Dual Studio Specular Glints
+    float cosTheta = clamp(dot(-incident, normal), 0.0, 1.0);
+    float f0 = pow((1.0 - u_ior) / (1.0 + u_ior), 2.0);
+    float fresnel = f0 + (1.0 - f0) * pow(1.0 - cosTheta, 3.4);
+
+    vec3 keyLight = normalize(vec3(-0.45, -0.65, 0.62));
+    float keySpec = pow(max(dot(normal, normalize(keyLight - incident)), 0.0), 72.0) * 0.92;
+    vec3 rimLight = normalize(vec3(0.55, 0.58, 0.58));
+    float rimSpec = pow(max(dot(normal, normalize(rimLight - incident)), 0.0), 28.0) * 0.22;
+
+    vec3 reflRay = reflect(incident, normal);
+    vec3 envReflect = mix(vec3(0.76, 0.91, 1.0), vec3(1.0, 0.97, 0.94), smoothstep(-0.6, 0.6, -reflRay.y));
+
+    vec3 glass = refracted * 0.97 + envReflect * fresnel * 0.58 + vec3(1.0) * (keySpec + rimSpec);
+    gl_FragColor = vec4(mix(baseColor.rgb, glass, mask), 1.0);
+}`;
 }
 
-function fallbackCopyCSS(css) {
-  const textArea = document.createElement("textarea");
-  textArea.value = css;
-  textArea.style.position = "fixed";
-  textArea.style.left = "-9999px";
-  document.body.appendChild(textArea);
-  textArea.select();
+function generateFullHtmlSnippet(params) {
+    const safe = clampOpticalParams(params);
+    const fragCode = generateFragmentShaderCode(safe);
 
-  try {
-    document.execCommand("copy");
-    showToast("Optical CSS copied to clipboard!");
-  } catch (err) {
-    showToast("Failed to copy CSS");
-  }
+    return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Real-Time WebGL Glass Refraction</title>
+  <style>
+    html, body, canvas { margin: 0; width: 100%; height: 100%; overflow: hidden; display: block; }
+  </style>
+</head>
+<body>
+  <canvas id="refraction-canvas"></canvas>
 
-  document.body.removeChild(textArea);
-}
-
-function showToast(message) {
-  const toastText = toast.querySelector(".toast-text");
-  toastText.textContent = message;
-  toast.classList.add("show");
-
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => {
-    toast.classList.remove("show");
-  }, 3000);
-}
-
-function updateThemeButton(theme) {
-  const icon = themeToggle.querySelector(".theme-icon");
-  const text = themeToggle.querySelector(".theme-text");
-  const isDark = theme === "dark";
-  icon.textContent = isDark ? "☀️" : "🌙";
-  text.textContent = isDark ? "Light Mode" : "Dark Mode";
-  themeToggle.setAttribute("aria-pressed", String(isDark));
-}
-
-function toggleTheme() {
-  const currentTheme = document.documentElement.getAttribute("data-color-scheme");
-  const newTheme = currentTheme === "dark" ? "light" : "dark";
-  document.documentElement.setAttribute("data-color-scheme", newTheme);
-  updateThemeButton(newTheme);
-  localStorage.setItem("theme-preference", newTheme);
-}
-
-function initializeTheme() {
-  const savedTheme = localStorage.getItem("theme-preference");
-  const systemPrefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-  const initialTheme = savedTheme || (systemPrefersDark ? "dark" : "light");
-
-  document.documentElement.setAttribute("data-color-scheme", initialTheme);
-  updateThemeButton(initialTheme);
-
-  window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", (e) => {
-    if (!localStorage.getItem("theme-preference")) {
-      const newTheme = e.matches ? "dark" : "light";
-      document.documentElement.setAttribute("data-color-scheme", newTheme);
-      updateThemeButton(newTheme);
+  <script id="vs" type="x-shader/x-vertex">
+    attribute vec2 a_pos;
+    varying vec2 v_uv;
+    void main() {
+      v_uv = vec2(a_pos.x * 0.5 + 0.5, 0.5 - a_pos.y * 0.5);
+      gl_Position = vec4(a_pos, 0.0, 1.0);
     }
-  });
-}
+  <\/script>
 
-if (typeof document !== "undefined") {
-  document.addEventListener("DOMContentLoaded", () => {
-    initializeElements();
-    buildRefractionDisplacementMap();
-    initializeEventListeners();
-    initializeDragFunctionality();
-    applySettings();
-    initializeTheme();
-  });
+  <script id="fs" type="x-shader/x-fragment">
+${fragCode}
+  <\/script>
 
-  document.addEventListener("contextmenu", (e) => {
-    if (e.target.closest(".glass-element")) {
-      e.preventDefault();
-    }
-  });
+  <script>
+    const canvas = document.getElementById('refraction-canvas');
+    const gl = canvas.getContext('webgl');
+    const src = document.createElement('canvas');
+    const ctx = src.getContext('2d');
 
-  document.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c") {
-      if (e.target.closest(".glass-element")) {
-        e.preventDefault();
-        copyCSS();
-      }
-      return;
+    function compile(type, id) {
+      const s = gl.createShader(type);
+      gl.shaderSource(s, document.getElementById(id).textContent);
+      gl.compileShader(s);
+      return s;
     }
 
-    if (e.altKey && e.key.toLowerCase() === "r") {
-      e.preventDefault();
-      resetSettings();
-      return;
-    }
+    const prog = gl.createProgram();
+    gl.attachShader(prog, compile(gl.VERTEX_SHADER, 'vs'));
+    gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, 'fs'));
+    gl.linkProgram(prog);
+    gl.useProgram(prog);
 
-    if (e.key.toLowerCase() === "t" && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      if (!e.target.matches("input, textarea, select")) {
-        toggleTheme();
-      }
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, -1,1, 1,-1, 1,1]), gl.STATIC_DRAW);
+    const loc = gl.getAttribLocation(prog, 'a_pos');
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+
+    let mx = innerWidth * 0.5, my = innerHeight * 0.5, sx = mx, sy = my;
+    addEventListener('mousemove', e => { mx = e.clientX; my = e.clientY; });
+
+    function resize() {
+      const dpr = Math.min(devicePixelRatio || 1, 2);
+      canvas.width = src.width = innerWidth * dpr;
+      canvas.height = src.height = innerHeight * dpr;
+      gl.viewport(0, 0, canvas.width, canvas.height);
+
+      ctx.fillStyle = '#f4f4f5';
+      ctx.fillRect(0, 0, src.width, src.height);
+      ctx.fillStyle = '#09090b';
+      ctx.font = \`800 \${Math.round(src.width * 0.08)}px sans-serif\`;
+      ctx.textAlign = 'center';
+      ctx.fillText('GLASS OPTICS', src.width * 0.5, src.height * 0.52);
+
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
     }
-  });
+    addEventListener('resize', resize);
+    resize();
+
+    function render(now) {
+      sx += (mx - sx) * 0.16;
+      sy += (my - sy) * 0.16;
+      const dpr = Math.min(devicePixelRatio || 1, 2);
+
+      gl.uniform2f(gl.getUniformLocation(prog, 'u_resolution'), canvas.width, canvas.height);
+      gl.uniform2f(gl.getUniformLocation(prog, 'u_mouse'), sx * dpr, sy * dpr);
+      gl.uniform1f(gl.getUniformLocation(prog, 'u_radius'), ${safe.radius}.0 * dpr);
+      gl.uniform1f(gl.getUniformLocation(prog, 'u_ior'), ${safe.ior.toFixed(2)});
+      gl.uniform1f(gl.getUniformLocation(prog, 'u_dispersion'), ${safe.dispersion.toFixed(2)});
+      gl.uniform1f(gl.getUniformLocation(prog, 'u_time'), (now || 0) * 0.001);
+
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+      requestAnimationFrame(render);
+    }
+    requestAnimationFrame(render);
+  <\/script>
+</body>
+</html>`;
 }
 
-if (typeof module !== "undefined" && module.exports) {
-  module.exports = {
-    PRESETS,
-    formatCssNumber,
-    applyTransparencyToTint,
-    extractRgbPrefix,
-    clampDragPosition,
-    computeSurfaceLight,
-    computeLensDisplacementPixel,
-    findMatchingPreset,
-    generateCSS
-  };
+function initOptixStudio() {
+    const canvas = document.getElementById('glCanvas');
+    if (!canvas) return;
+
+    const gl = canvas.getContext('webgl', { antialias: true, alpha: false });
+    if (!gl) {
+        document.body.innerHTML =
+            '<div class="p-8 text-zinc-900 font-semibold">WebGL is not supported in this browser.</div>';
+        return;
+    }
+
+    const bgCanvas = document.createElement('canvas');
+    const ctx = bgCanvas.getContext('2d');
+
+    const state = {
+        scene: 'editorial',
+        lensType: 0,
+        ior: 1.52,
+        dispersion: 0.45,
+        radius: 145,
+        snippetTab: 'html',
+        mouse: { x: window.innerWidth * 0.5, y: window.innerHeight * 0.48 },
+        smoothMouse: { x: window.innerWidth * 0.5, y: window.innerHeight * 0.48 },
+        velocity: { x: 0, y: 0 },
+        needsRedraw: true
+    };
+
+    function drawBackgroundScene() {
+        const w = bgCanvas.width;
+        const h = bgCanvas.height;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+        ctx.save();
+        ctx.scale(dpr, dpr);
+        const vw = w / dpr;
+        const vh = h / dpr;
+
+        if (state.scene === 'editorial') {
+            ctx.fillStyle = '#f4f4f5';
+            ctx.fillRect(0, 0, vw, vh);
+
+            ctx.strokeStyle = 'rgba(24, 24, 27, 0.07)';
+            ctx.lineWidth = 1;
+            const step = 48;
+            for (let x = 0; x < vw; x += step) {
+                ctx.beginPath();
+                ctx.moveTo(x, 0);
+                ctx.lineTo(x, vh);
+                ctx.stroke();
+            }
+            for (let y = 0; y < vh; y += step) {
+                ctx.beginPath();
+                ctx.moveTo(0, y);
+                ctx.lineTo(vw, y);
+                ctx.stroke();
+            }
+
+            const grad1 = ctx.createRadialGradient(
+                vw * 0.24, vh * 0.34, 10,
+                vw * 0.24, vh * 0.34, Math.min(vw, vh) * 0.25
+            );
+            grad1.addColorStop(0, '#06b6d4');
+            grad1.addColorStop(0.55, '#2563eb');
+            grad1.addColorStop(1, 'rgba(37, 99, 235, 0)');
+            ctx.fillStyle = grad1;
+            ctx.beginPath();
+            ctx.arc(vw * 0.24, vh * 0.34, Math.min(vw, vh) * 0.25, 0, Math.PI * 2);
+            ctx.fill();
+
+            const grad2 = ctx.createRadialGradient(
+                vw * 0.76, vh * 0.62, 10,
+                vw * 0.76, vh * 0.62, Math.min(vw, vh) * 0.24
+            );
+            grad2.addColorStop(0, '#f43f5e');
+            grad2.addColorStop(0.6, '#f59e0b');
+            grad2.addColorStop(1, 'rgba(245, 158, 11, 0)');
+            ctx.fillStyle = grad2;
+            ctx.beginPath();
+            ctx.arc(vw * 0.76, vh * 0.62, Math.min(vw, vh) * 0.24, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.fillStyle = '#09090b';
+            ctx.textAlign = 'center';
+            const heroSize = Math.max(38, Math.min(96, vw * 0.075));
+            ctx.font = `800 ${heroSize}px "Inter", sans-serif`;
+            ctx.fillText('REFRACTION', vw * 0.5, vh * 0.43);
+            ctx.fillText('PHYSICS.', vw * 0.5, vh * 0.43 + heroSize * 1.02);
+
+            ctx.font = '600 13px "JetBrains Mono", monospace';
+            ctx.fillStyle = '#3f3f46';
+            ctx.fillText(
+                'SNELL’S LAW · CHROMATIC DISPERSION · FRESNEL REFLECTION',
+                vw * 0.5,
+                vh * 0.43 + heroSize * 1.44
+            );
+
+            const barW = Math.min(540, vw * 0.8);
+            const barX = (vw - barW) * 0.5;
+            const barY = vh * 0.43 + heroSize * 1.7;
+            ctx.fillStyle = '#09090b';
+            ctx.fillRect(barX, barY, barW, 22);
+            ctx.fillStyle = '#ffffff';
+            for (let sx = barX + 12; sx < barX + barW - 12; sx += 24) {
+                ctx.fillRect(sx, barY + 4, 10, 14);
+            }
+        } else if (state.scene === 'chromatic') {
+            ctx.fillStyle = '#09090b';
+            ctx.fillRect(0, 0, vw, vh);
+
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+            ctx.lineWidth = 1;
+            const grid = 40;
+            for (let x = 0; x < vw; x += grid) {
+                ctx.beginPath();
+                ctx.moveTo(x, 0);
+                ctx.lineTo(x, vh);
+                ctx.stroke();
+            }
+            for (let y = 0; y < vh; y += grid) {
+                ctx.beginPath();
+                ctx.moveTo(0, y);
+                ctx.lineTo(vw, y);
+                ctx.stroke();
+            }
+
+            const colors = ['#ef4444', '#f97316', '#eab308', '#22c55e', '#06b6d4', '#3b82f6', '#a855f7'];
+            const totalH = colors.length * 22;
+            const startY = (vh - totalH) * 0.48;
+            colors.forEach((col, i) => {
+                ctx.fillStyle = col;
+                ctx.fillRect(vw * 0.12, startY + i * 22, vw * 0.76, 16);
+            });
+
+            ctx.fillStyle = '#ffffff';
+            ctx.textAlign = 'center';
+            const titleSz = Math.max(32, Math.min(76, vw * 0.06));
+            ctx.font = `800 ${titleSz}px "Inter", sans-serif`;
+            ctx.fillText('CHROMATIC PRISM', vw * 0.5, startY - 26);
+        } else {
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, vw, vh);
+
+            const cx = vw * 0.5;
+            const cy = vh * 0.46;
+            const maxR = Math.min(vw, vh) * 0.33;
+
+            const spokes = 36;
+            for (let i = 0; i < spokes; i++) {
+                if (i % 2 === 0) {
+                    const a0 = (i / spokes) * Math.PI * 2;
+                    const a1 = ((i + 1) / spokes) * Math.PI * 2;
+                    ctx.fillStyle = '#09090b';
+                    ctx.beginPath();
+                    ctx.moveTo(cx, cy);
+                    ctx.arc(cx, cy, maxR, a0, a1);
+                    ctx.closePath();
+                    ctx.fill();
+                }
+            }
+
+            ctx.fillStyle = '#ffffff';
+            ctx.beginPath();
+            ctx.arc(cx, cy, maxR * 0.14, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.strokeStyle = '#ef4444';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(cx, cy, maxR * 1.04, 0, Math.PI * 2);
+            ctx.stroke();
+
+            ctx.fillStyle = '#09090b';
+            ctx.font = '700 12px "JetBrains Mono", monospace';
+            ctx.textAlign = 'center';
+            ctx.fillText('OPTICAL RESOLUTION & DISPERSION TARGET // ISO-12233', cx, cy + maxR + 28);
+        }
+
+        ctx.restore();
+        state.needsRedraw = false;
+    }
+
+    function compileShader(type, source) {
+        const shader = gl.createShader(type);
+        gl.shaderSource(shader, source);
+        gl.compileShader(shader);
+        if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+            console.error(gl.getShaderInfoLog(shader));
+            return null;
+        }
+        return shader;
+    }
+
+    const vs = compileShader(gl.VERTEX_SHADER, document.getElementById('vertexShader').textContent);
+    const fs = compileShader(gl.FRAGMENT_SHADER, document.getElementById('fragmentShader').textContent);
+    if (!vs || !fs) return;
+
+    const program = gl.createProgram();
+    gl.attachShader(program, vs);
+    gl.attachShader(program, fs);
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+        console.error(gl.getProgramInfoLog(program));
+        return;
+    }
+    gl.useProgram(program);
+
+    const quadBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, quadBuffer);
+    gl.bufferData(
+        gl.ARRAY_BUFFER,
+        new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]),
+        gl.STATIC_DRAW
+    );
+
+    const posLoc = gl.getAttribLocation(program, 'a_position');
+    gl.enableVertexAttribArray(posLoc);
+    gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
+
+    const uniforms = {
+        texture: gl.getUniformLocation(program, 'u_texture'),
+        resolution: gl.getUniformLocation(program, 'u_resolution'),
+        mouse: gl.getUniformLocation(program, 'u_mouse'),
+        velocity: gl.getUniformLocation(program, 'u_velocity'),
+        radius: gl.getUniformLocation(program, 'u_radius'),
+        ior: gl.getUniformLocation(program, 'u_ior'),
+        dispersion: gl.getUniformLocation(program, 'u_dispersion'),
+        time: gl.getUniformLocation(program, 'u_time'),
+        lensType: gl.getUniformLocation(program, 'u_lensType')
+    };
+
+    const sceneTexture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, sceneTexture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+
+    function handleResize() {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const w = Math.floor(window.innerWidth * dpr);
+        const h = Math.floor(window.innerHeight * dpr);
+        canvas.width = w;
+        canvas.height = h;
+        bgCanvas.width = w;
+        bgCanvas.height = h;
+        gl.viewport(0, 0, w, h);
+        state.needsRedraw = true;
+    }
+
+    window.addEventListener('resize', handleResize);
+
+    function refreshCodeModalPreview() {
+        const box = document.getElementById('codePreviewBox');
+        box.textContent = state.snippetTab === 'html'
+            ? generateFullHtmlSnippet(state)
+            : generateFragmentShaderCode(state);
+    }
+
+    function updateTelemetry() {
+        const materialName = getMaterialName(state.ior);
+        document.getElementById('telemetryReadout').textContent =
+            `IOR ${state.ior.toFixed(2)} (${materialName}) · RGB Split ${state.dispersion.toFixed(2)}`;
+        document.getElementById('iorValue').textContent = state.ior.toFixed(2);
+        document.getElementById('dispValue').textContent = state.dispersion.toFixed(2);
+        document.getElementById('radValue').textContent = `${state.radius}px`;
+    }
+
+    const iorSlider = document.getElementById('iorSlider');
+    const dispSlider = document.getElementById('dispSlider');
+    const radSlider = document.getElementById('radSlider');
+
+    iorSlider.addEventListener('input', (e) => {
+        state.ior = parseFloat(e.target.value);
+        updateTelemetry();
+    });
+
+    dispSlider.addEventListener('input', (e) => {
+        state.dispersion = parseFloat(e.target.value);
+        updateTelemetry();
+    });
+
+    radSlider.addEventListener('input', (e) => {
+        state.radius = parseInt(e.target.value, 10);
+        updateTelemetry();
+    });
+
+    document.querySelectorAll('.lens-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            document.querySelectorAll('.lens-btn').forEach((b) => {
+                b.classList.remove('active', 'bg-cyan-500', 'text-zinc-950');
+                b.classList.add('bg-white/10', 'text-zinc-300');
+                b.setAttribute('aria-pressed', 'false');
+            });
+            btn.classList.add('active', 'bg-cyan-500', 'text-zinc-950');
+            btn.classList.remove('bg-white/10', 'text-zinc-300');
+            btn.setAttribute('aria-pressed', 'true');
+            state.lensType = parseInt(btn.dataset.lens, 10);
+        });
+    });
+
+    document.querySelectorAll('.preset-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            const preset = getPresetParams(btn.dataset.preset);
+            state.ior = preset.ior;
+            state.dispersion = preset.dispersion;
+            iorSlider.value = state.ior;
+            dispSlider.value = state.dispersion;
+            updateTelemetry();
+        });
+    });
+
+    document.querySelectorAll('.scene-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            document.querySelectorAll('.scene-btn').forEach((b) => {
+                b.classList.remove('active', 'bg-white', 'text-zinc-950');
+                b.classList.add('text-zinc-300');
+                b.setAttribute('aria-pressed', 'false');
+            });
+            btn.classList.add('active', 'bg-white', 'text-zinc-950');
+            btn.classList.remove('text-zinc-300');
+            btn.setAttribute('aria-pressed', 'true');
+            state.scene = btn.dataset.scene;
+            state.needsRedraw = true;
+        });
+    });
+
+    const snippetModal = document.getElementById('snippetModal');
+    function closeSnippetModal() {
+        snippetModal.classList.add('hidden');
+        snippetModal.classList.remove('flex');
+    }
+
+    document.getElementById('openSnippetBtn').addEventListener('click', () => {
+        refreshCodeModalPreview();
+        snippetModal.classList.remove('hidden');
+        snippetModal.classList.add('flex');
+    });
+
+    document.getElementById('closeSnippetBtn').addEventListener('click', closeSnippetModal);
+    snippetModal.addEventListener('click', (e) => {
+        if (e.target === snippetModal) closeSnippetModal();
+    });
+    window.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && !snippetModal.classList.contains('hidden')) {
+            closeSnippetModal();
+        }
+    });
+
+    document.querySelectorAll('.snippet-tab').forEach((tab) => {
+        tab.addEventListener('click', () => {
+            document.querySelectorAll('.snippet-tab').forEach((t) => {
+                t.classList.remove('active', 'bg-white', 'text-zinc-950');
+                t.classList.add('text-zinc-300');
+            });
+            tab.classList.add('active', 'bg-white', 'text-zinc-950');
+            tab.classList.remove('text-zinc-300');
+            state.snippetTab = tab.dataset.tab;
+            refreshCodeModalPreview();
+        });
+    });
+
+    let toastTimer = null;
+    function showCopiedFeedback() {
+        const toast = document.getElementById('toast');
+        const lbl = document.getElementById('copyBtnLabel');
+        toast.classList.remove('opacity-0', '-translate-y-2');
+        toast.classList.add('opacity-100', 'translate-y-0');
+        lbl.textContent = 'Copied!';
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => {
+            toast.classList.remove('opacity-100', 'translate-y-0');
+            toast.classList.add('opacity-0', '-translate-y-2');
+            lbl.textContent = 'Copy Snippet';
+        }, 2000);
+    }
+
+    document.getElementById('copyCodeActionBtn').addEventListener('click', () => {
+        const codeText = document.getElementById('codePreviewBox').textContent;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(codeText).then(showCopiedFeedback).catch(() => {
+                fallbackCopy(codeText);
+            });
+        } else {
+            fallbackCopy(codeText);
+        }
+    });
+
+    function fallbackCopy(text) {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+            document.execCommand('copy');
+            showCopiedFeedback();
+        } catch (_) {}
+        document.body.removeChild(ta);
+    }
+
+    window.addEventListener('mousemove', (e) => {
+        state.mouse.x = e.clientX;
+        state.mouse.y = e.clientY;
+    }, { passive: true });
+
+    window.addEventListener('touchmove', (e) => {
+        if (e.touches && e.touches.length > 0) {
+            state.mouse.x = e.touches[0].clientX;
+            state.mouse.y = e.touches[0].clientY;
+        }
+    }, { passive: true });
+
+    window.addEventListener('touchstart', (e) => {
+        if (e.touches && e.touches.length > 0) {
+            state.mouse.x = e.touches[0].clientX;
+            state.mouse.y = e.touches[0].clientY;
+        }
+    }, { passive: true });
+
+    function animate(now) {
+        const timeSec = (now || 0) * 0.001;
+        const prevX = state.smoothMouse.x;
+        const prevY = state.smoothMouse.y;
+
+        state.smoothMouse.x += (state.mouse.x - state.smoothMouse.x) * 0.16;
+        state.smoothMouse.y += (state.mouse.y - state.smoothMouse.y) * 0.16;
+
+        state.velocity.x = state.smoothMouse.x - prevX;
+        state.velocity.y = state.smoothMouse.y - prevY;
+
+        if (state.needsRedraw) {
+            drawBackgroundScene();
+            gl.bindTexture(gl.TEXTURE_2D, sceneTexture);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bgCanvas);
+        }
+
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        gl.uniform1i(uniforms.texture, 0);
+        gl.uniform2f(uniforms.resolution, canvas.width, canvas.height);
+        gl.uniform2f(uniforms.mouse, state.smoothMouse.x * dpr, state.smoothMouse.y * dpr);
+        gl.uniform2f(uniforms.velocity, state.velocity.x * dpr, state.velocity.y * dpr);
+        gl.uniform1f(uniforms.radius, state.radius * dpr);
+        gl.uniform1f(uniforms.ior, state.ior);
+        gl.uniform1f(uniforms.dispersion, state.dispersion);
+        gl.uniform1f(uniforms.time, timeSec);
+        gl.uniform1i(uniforms.lensType, state.lensType);
+
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        requestAnimationFrame(animate);
+    }
+
+    handleResize();
+    updateTelemetry();
+    requestAnimationFrame(animate);
+}
+
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+    window.addEventListener('load', initOptixStudio);
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+    module.exports = {
+        MATERIAL_PRESETS,
+        LENS_NAMES,
+        SCENE_IDS,
+        getMaterialName,
+        getPresetParams,
+        clampOpticalParams,
+        generateFragmentShaderCode,
+        generateFullHtmlSnippet
+    };
 }
