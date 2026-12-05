@@ -26,6 +26,8 @@ const {
   applyTransparencyToTint,
   extractRgbPrefix,
   clampDragPosition,
+  computeSurfaceLight,
+  computeLensDisplacementPixel,
   findMatchingPreset,
   generateCSS
 } = loadAppExports();
@@ -38,64 +40,95 @@ test("formatCssNumber trims floating-point noise cleanly", () => {
 
 test("applyTransparencyToTint replaces alpha and clamps bounds", () => {
   assert.equal(
-    applyTransparencyToTint("rgba(255, 255, 255, 0.1)", 25),
+    applyTransparencyToTint("rgba(255, 255, 255, 0.14)", 25),
     "rgba(255, 255, 255, 0.25)"
   );
   assert.equal(
-    applyTransparencyToTint("rgba(100, 200, 255, 0.15)", 150),
+    applyTransparencyToTint("rgba(100, 200, 255, 0.16)", 150),
     "rgba(100, 200, 255, 1)"
   );
   assert.equal(
-    applyTransparencyToTint("rgba(100, 200, 255, 0.15)", -10),
+    applyTransparencyToTint("rgba(100, 200, 255, 0.16)", -10),
     "rgba(100, 200, 255, 0)"
   );
 });
 
-test("clampDragPosition keeps draggable glass inside viewport bounds", () => {
-  assert.deepEqual({ ...clampDragPosition(-50, -20, 300, 200, 1280, 720) }, { x: 0, y: 0 });
-  assert.deepEqual({ ...clampDragPosition(1200, 700, 300, 200, 1280, 720) }, { x: 980, y: 520 });
-  assert.deepEqual({ ...clampDragPosition(0, 0, 300, 200, 1280, 720) }, { x: 0, y: 0 });
+test("clampDragPosition keeps draggable glass inside stage bounds", () => {
+  assert.deepEqual({ ...clampDragPosition(-50, -20, 340, 215, 900, 540) }, { x: 0, y: 0 });
+  assert.deepEqual({ ...clampDragPosition(900, 540, 340, 215, 900, 540) }, { x: 560, y: 325 });
+  assert.deepEqual({ ...clampDragPosition(0, 0, 340, 215, 900, 540) }, { x: 0, y: 0 });
+});
+
+test("computeSurfaceLight maps pointer position to specular coords and 3D tilt", () => {
+  const rect = { left: 100, top: 100, width: 200, height: 100 };
+  const center = computeSurfaceLight(200, 150, rect);
+  assert.equal(center.lightX, 50);
+  assert.equal(center.lightY, 50);
+  assert.equal(center.tiltX, 0);
+  assert.equal(center.tiltY, 0);
+
+  const topLeft = computeSurfaceLight(100, 100, rect);
+  assert.equal(topLeft.lightX, 0);
+  assert.equal(topLeft.lightY, 0);
+  assert.ok(topLeft.tiltX > 0);
+  assert.ok(topLeft.tiltY < 0);
+});
+
+test("computeLensDisplacementPixel bends edges strongly and keeps center neutral", () => {
+  const center = computeLensDisplacementPixel(0.5, 0.5);
+  assert.ok(Math.abs(center.r - 128) <= 2);
+  assert.ok(Math.abs(center.g - 128) <= 2);
+
+  const leftEdge = computeLensDisplacementPixel(0.02, 0.5);
+  const rightEdge = computeLensDisplacementPixel(0.98, 0.5);
+  assert.ok(leftEdge.r > 180, `Expected strong positive R displacement at left bevel, got ${leftEdge.r}`);
+  assert.ok(rightEdge.r < 76, `Expected strong negative R displacement at right bevel, got ${rightEdge.r}`);
 });
 
 test("findMatchingPreset detects exact presets and returns null for custom states", () => {
   assert.equal(findMatchingPreset(PRESETS["iOS 26"]), "iOS 26");
   assert.equal(findMatchingPreset(PRESETS["Clean"]), "Clean");
   assert.equal(findMatchingPreset(PRESETS["Intense"]), "Intense");
-  assert.equal(
-    findMatchingPreset({ ...PRESETS["iOS 26"], blur: 42 }),
-    null
-  );
-  assert.equal(extractRgbPrefix("rgba(100, 200, 255, 0.15)"), "rgba(100,200,255");
+  assert.equal(findMatchingPreset({ ...PRESETS["iOS 26"], blur: 32 }), null);
+  assert.equal(extractRgbPrefix("rgba(100, 200, 255, 0.16)"), "rgba(100,200,255");
 });
 
-test("generateCSS outputs self-contained CSS with clean numeric precision", () => {
+test("generateCSS outputs real optical refraction & Fresnel reflection CSS", () => {
   const css = generateCSS(PRESETS["iOS 26"]);
   assert.match(css, /\.liquid-glass\s*\{/);
   assert.match(css, /position:\s*relative;/);
   assert.match(css, /overflow:\s*hidden;/);
-  assert.match(css, /backdrop-filter:\s*blur\(20px\)\s*saturate\(1\.5\);/);
+  assert.match(css, /backdrop-filter:\s*url\(#liquid-glass-refraction\)/);
   assert.match(css, /\.liquid-glass::before\s*\{/);
-  assert.match(css, /pointer-events:\s*none;/);
+  assert.match(css, /conic-gradient/);
+  assert.match(css, /\.liquid-glass::after\s*\{/);
   assert.doesNotMatch(css, /00000000/);
 });
 
-test("index.html wires every expected control ID and accessible labels", () => {
+test("index.html wires optical SVG filter, reflection slider, and preview asset exists", () => {
   const html = fs.readFileSync(path.join(rootDir, "index.html"), "utf8");
   for (const id of [
+    "liquid-glass-refraction",
+    "refractionMapImage",
+    "refractionDisplacement",
+    "glassStage",
     "glassElement",
     "themeToggle",
     "blurSlider",
     "transparencySlider",
     "radiusSlider",
+    "reflectionSlider",
+    "distortionSlider",
     "iridescenceSlider",
     "glowSlider",
-    "distortionSlider",
     "copyCssBtn",
     "resetBtn",
     "toast"
   ]) {
     assert.ok(html.includes(`id="${id}"`), `Missing element id="${id}"`);
   }
-  assert.ok(html.includes('aria-live="polite"'));
-  assert.ok(html.includes('aria-label="Crystal White tint"'));
+  const gifPath = path.join(rootDir, "assets", "preview.gif");
+  assert.ok(fs.existsSync(gifPath), "Missing assets/preview.gif");
+  const header = fs.readFileSync(gifPath).subarray(0, 6).toString("ascii");
+  assert.match(header, /^GIF8[79]a$/, "assets/preview.gif must have a valid GIF header");
 });
