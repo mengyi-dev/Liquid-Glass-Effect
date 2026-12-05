@@ -13,7 +13,7 @@
             <div class="header-content">
                 <h1 class="header-title">Liquid Glass Effect</h1>
                 <p class="header-subtitle">iOS 26-inspired glassmorphism with advanced visual effects</p>
-                <button class="theme-toggle btn btn--outline btn--sm" id="themeToggle">
+                <button type="button" class="theme-toggle btn btn--outline btn--sm" id="themeToggle" aria-label="Toggle color theme">
                     <span class="theme-icon">🌙</span>
                     <span class="theme-text">Dark Mode</span>
                 </button>
@@ -42,9 +42,9 @@
                     <div class="preset-section">
                         <label class="form-label">Presets</label>
                         <div class="preset-buttons">
-                            <button class="btn btn--secondary btn--sm preset-btn active" data-preset="iOS 26">iOS 26</button>
-                            <button class="btn btn--secondary btn--sm preset-btn" data-preset="Clean">Clean</button>
-                            <button class="btn btn--secondary btn--sm preset-btn" data-preset="Intense">Intense</button>
+                            <button type="button" class="btn btn--secondary btn--sm preset-btn active" data-preset="iOS 26" aria-pressed="true">iOS 26</button>
+                            <button type="button" class="btn btn--secondary btn--sm preset-btn" data-preset="Clean" aria-pressed="false">Clean</button>
+                            <button type="button" class="btn btn--secondary btn--sm preset-btn" data-preset="Intense" aria-pressed="false">Intense</button>
                         </div>
                     </div>
 
@@ -96,19 +96,19 @@
                     <!-- Color Tint -->
                     <div class="control-group">
                         <label class="form-label">Color Tint</label>
-                        <div class="color-options">
-                            <button class="color-btn active" data-color="rgba(255, 255, 255, 0.1)" style="background: linear-gradient(45deg, #fff, #f0f0f0);"></button>
-                            <button class="color-btn" data-color="rgba(100, 200, 255, 0.15)" style="background: linear-gradient(45deg, #64c8ff, #3b9eff);"></button>
-                            <button class="color-btn" data-color="rgba(255, 100, 150, 0.15)" style="background: linear-gradient(45deg, #ff6496, #ff3d71);"></button>
-                            <button class="color-btn" data-color="rgba(150, 255, 100, 0.15)" style="background: linear-gradient(45deg, #96ff64, #4caf50);"></button>
-                            <button class="color-btn" data-color="rgba(255, 200, 100, 0.15)" style="background: linear-gradient(45deg, #ffc864, #ff9800);"></button>
+                        <div class="color-options" role="group" aria-label="Glass color tint">
+                            <button type="button" class="color-btn active" data-color="rgba(255, 255, 255, 0.1)" aria-label="Crystal White tint" title="Crystal White" style="background: linear-gradient(45deg, #fff, #f0f0f0);"></button>
+                            <button type="button" class="color-btn" data-color="rgba(100, 200, 255, 0.15)" aria-label="Ocean Blue tint" title="Ocean Blue" style="background: linear-gradient(45deg, #64c8ff, #3b9eff);"></button>
+                            <button type="button" class="color-btn" data-color="rgba(255, 100, 150, 0.15)" aria-label="Rose Pink tint" title="Rose Pink" style="background: linear-gradient(45deg, #ff6496, #ff3d71);"></button>
+                            <button type="button" class="color-btn" data-color="rgba(150, 255, 100, 0.15)" aria-label="Emerald Mint tint" title="Emerald Mint" style="background: linear-gradient(45deg, #96ff64, #4caf50);"></button>
+                            <button type="button" class="color-btn" data-color="rgba(255, 200, 100, 0.15)" aria-label="Amber Gold tint" title="Amber Gold" style="background: linear-gradient(45deg, #ffc864, #ff9800);"></button>
                         </div>
                     </div>
 
                     <!-- Actions -->
                     <div class="action-buttons">
-                        <button class="btn btn--primary" id="copyCssBtn">Copy CSS</button>
-                        <button class="btn btn--outline" id="resetBtn">Reset</button>
+                        <button type="button" class="btn btn--primary" id="copyCssBtn">Copy CSS</button>
+                        <button type="button" class="btn btn--outline" id="resetBtn" title="Reset to iOS 26 preset (Alt+R)">Reset</button>
                     </div>
                 </div>
             </div>
@@ -116,7 +116,7 @@
     </div>
 
     <!-- Toast Notification -->
-    <div class="toast" id="toast">
+    <div class="toast" id="toast" role="status" aria-live="polite">
         <span class="toast-text">CSS copied to clipboard!</span>
     </div>
 
